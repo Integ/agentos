@@ -3,6 +3,9 @@
 # actions exist; the shell refuses any other name.
 case "${1:-}" in
   terminal)
+    # The desktop opens terminals itself (agentos-shell --terminal); this is
+    # for anything else that asks. xfce4-terminal where the image has it.
+    command -v xfce4-terminal >/dev/null && exec xfce4-terminal
     exec foot ;;
   setup)
     # Re-run the setup wizard, then restart the task service so it picks up

@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布
+
+- **管家能管理这台电脑了**：此前让管家改时区、开网络时间同步、查后台服务，它只会写一个插件，你输入 PIN 装上之后什么也做不成，因为插件在沙箱里，看不到也改不了系统设置。新能力 `system.time`（L0）、`system.set_time`（L1，时区、网络时间同步、时间服务器）、`system.services`（L0）、`system.service_control`（L2，启停、重启、开机自启）、`system.logs`（L0，结果不可信）和 `system.command`（L3，每次要 PIN，结果不可信）直接作用于这台电脑，需要 root 时用 `sudo -n`，改完读回实际状态。规划器的系统提示交代系统管理用这些能力、不要写插件；规则规划器听得懂“现在的时区”“正在运行的后台服务”。见 [docs/capabilities.md](docs/capabilities.md#系统管理)。
+- **在 U 盘里填好 API key**：写好镜像后，U 盘上多了一个 Windows 和 macOS 都能看到的 32MB FAT 分区 `AGENTOS`，里面的 `agentos-config.txt` 用记事本就能填 API key、模型、Wi-Fi、语音和 Home Assistant。从 U 盘启动时 `agentos-usb-config` 在进入桌面之前把它们写进 `/etc/agentos/agentos.env`（Wi-Fi 成为保存的网络连接），再把值从 U 盘上的文件里清除；设置助理照常出现，导入的项已经填好。兼容 Windows 记事本的 UTF-16、BOM 和 CRLF。分区编号不变：根分区仍是 2 号、在磁盘最后，可以照常扩展；设置分区是 3 号，在两者之间。见 [docs/install.md](docs/install.md#填好-api-key可选推荐)。
+- **终端是一个真正的窗口**：桌面的终端换成 xfce4-terminal（菜单栏、右键菜单、Ctrl+Shift+C/V 复制粘贴、F11 全屏、字号缩放），带 sway 标题栏，可以拖动、拖边缘改大小；Super+拖动移动、Super+右键拖动改大小，Super+F 全屏，Super+↑/↓ 铺满和还原，Super+H 最小化，Super+回车或桌面的终端按钮先找回最小化的终端。配色跟着主题，通过 xfconf 设置，换主题时开着的终端也换。没有 xfce4-terminal 的旧镜像仍用 foot。设置助理和文本模式的控制台还是 foot。见 [docs/shell.md](docs/shell.md#终端窗口)。
+- **镜像带上网络时间同步**：镜像此前没有装 `systemd-timesyncd`（它只是 systemd 的推荐依赖），`timedatectl set-ntp true` 会报 “NTP not supported”。
+
 ## v0.5.0（2026-11-27）
 
 收紧任务内核，补上能力：MCP server 进沙箱、每个调用都有时限、污点跟着数据走、人可以只拒绝一步；新增读网页、文件工作区、定时任务和微信通道；不写镜像也能单独安装；`agentos doctor` 诊断整台机器；原生桌面换上统一的主题、键盘菜单、状态栏和唤起键。

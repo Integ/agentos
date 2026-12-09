@@ -3,9 +3,9 @@
 //! `agentos theme <名字>` (or the desktop's settings) writes the chosen
 //! theme's id to `~/.config/agentos/theme`. Everything that draws reads it
 //! from there: the desktop page (CSS variables), the terminals the desktop
-//! opens (foot colors passed with `-o`), sway's borders and background (a
-//! snippet the desktop session includes, also applied live), and the
-//! workbench's accent. One table here is the only copy of the colors, so the
+//! opens (xfce4-terminal through its xfconf settings, also applied live;
+//! foot with `-o`), sway's borders and background (a snippet the desktop
+//! session includes, also applied live), and the workbench's accent. One table here is the only copy of the colors, so the
 //! surfaces cannot drift apart.
 //!
 //! A missing or unknown theme file is the default theme, never an error: the
@@ -20,6 +20,9 @@ use serde_json::{json, Value};
 pub const FILE: &str = "theme";
 /// sway commands for the theme, included by the desktop session's config.
 pub const SWAY_FILE: &str = "sway-theme.conf";
+/// The theme xfce4-terminal was last given, so its colors are set once per
+/// theme and not over the user's own choices in its preferences each time.
+pub const XFCE_TERMINAL_FILE: &str = "xfce4-terminal-theme";
 
 /// A terminal's sixteen colors. `regular[0]` is the background, so
 /// full-screen programs blend into the window; `bright[0]` is a raised
@@ -282,6 +285,73 @@ pub fn foot_overrides(theme: &Theme) -> Vec<String> {
     overrides
 }
 
+/// xfconf settings that give xfce4-terminal the theme's colors, as
+/// (property, xfconf type, value). The palette is the same sixteen colors
+/// foot gets; the cursor is the theme's highlight, as in foot.
+pub fn xfce_terminal_settings(theme: &Theme) -> Vec<(&'static str, &'static str, String)> {
+    let t = &theme.terminal;
+    let hex = |color: &str| format!("#{color}");
+    let palette = t
+        .regular
+        .iter()
+        .chain(&t.bright)
+        .map(|color| hex(color))
+        .collect::<Vec<_>>()
+        .join(";");
+    vec![
+        ("/color-use-theme", "bool", "false".into()),
+        ("/color-foreground", "string", hex(t.foreground)),
+        ("/color-background", "string", hex(t.background)),
+        ("/color-palette", "string", palette),
+        ("/color-bold-use-default", "bool", "true".into()),
+        ("/color-cursor-use-default", "bool", "false".into()),
+        ("/color-cursor", "string", hex(theme.soft)),
+        ("/color-cursor-foreground", "string", hex(t.background)),
+        ("/color-selection-use-default", "bool", "false".into()),
+        ("/color-selection", "string", "#ffffff".into()),
+        ("/color-selection-background", "string", hex(t.selection)),
+    ]
+}
+
+/// Give xfce4-terminal the theme's colors through xfconf; windows already
+/// open change at once. False when xfconf is not there or refused.
+pub fn apply_xfce_terminal(theme: &Theme) -> bool {
+    xfce_terminal_settings(theme)
+        .into_iter()
+        .all(|(property, kind, value)| {
+            std::process::Command::new("xfconf-query")
+                .args([
+                    "-c",
+                    "xfce4-terminal",
+                    "-p",
+                    property,
+                    "-n",
+                    "-t",
+                    kind,
+                    "-s",
+                ])
+                .arg(&value)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+}
+
+/// Give xfce4-terminal `theme` unless it already has it (see
+/// [`XFCE_TERMINAL_FILE`]). Best effort: true when it has the theme now.
+pub fn sync_xfce_terminal(dir: &Path, theme: &Theme) -> bool {
+    let marker = dir.join(XFCE_TERMINAL_FILE);
+    if std::fs::read_to_string(&marker).is_ok_and(|id| id.trim() == theme.id) {
+        return true;
+    }
+    if !apply_xfce_terminal(theme) {
+        return false;
+    }
+    let _ = agentos_core::durable::write_atomic(&marker, format!("{}\n", theme.id).as_bytes());
+    true
+}
+
 /// The theme as the desktop page takes it, with the others for its picker.
 pub fn page(theme: &Theme) -> Value {
     let hex = |color: &str| format!("#{color}");
@@ -316,8 +386,15 @@ pub fn command(choice: Option<&str>, as_json: bool) -> io::Result<String> {
     crate::style::set_theme(theme);
     let desktop = crate::desktop::send(crate::desktop::Signal::Theme).is_ok();
     let sway = apply_sway(theme);
+    let terminal = sync_xfce_terminal(&dir, theme);
     if as_json {
-        return Ok(json!({"current": theme.id, "desktop": desktop, "sway": sway}).to_string());
+        return Ok(json!({
+            "current": theme.id,
+            "desktop": desktop,
+            "sway": sway,
+            "terminal": terminal,
+        })
+        .to_string());
     }
     let mut lines = vec![format!("已换成「{}」主题（{}）。", theme.name, theme.id)];
     // Only what was actually reached is said to have changed.
@@ -328,8 +405,12 @@ pub fn command(choice: Option<&str>, as_json: bool) -> io::Result<String> {
         (false, false) => {}
     }
     lines.push(
-        "之后打开的终端窗口用新配色，已经开着的不变；其他开着的工作台重新打开后换成新的强调色。"
-            .into(),
+        if terminal {
+            "终端窗口（包括已经开着的）已经换成新配色；其他开着的工作台重新打开后换成新的强调色。"
+        } else {
+            "之后打开的终端窗口用新配色，已经开着的不变；其他开着的工作台重新打开后换成新的强调色。"
+        }
+        .into(),
     );
     Ok(lines.join("\n"))
 }
@@ -479,6 +560,44 @@ mod tests {
         assert_eq!(overrides.len(), 4 + 16);
         assert!(overrides.iter().all(|o| o.starts_with("colors.")));
         assert!(overrides.contains(&"colors.bright4=9333ea".to_string()));
+    }
+
+    #[test]
+    fn xfce4_terminal_gets_the_same_sixteen_colors_as_foot() {
+        // Guards "one palette": the desktop's terminal must not drift from
+        // foot and the rest of the theme.
+        let dusk = find("dusk").unwrap();
+        let settings = xfce_terminal_settings(dusk);
+        let get = |name: &str| {
+            settings
+                .iter()
+                .find(|(property, _, _)| *property == name)
+                .map(|(_, kind, value)| (*kind, value.as_str()))
+                .unwrap()
+        };
+        let (kind, palette) = get("/color-palette");
+        assert_eq!(kind, "string");
+        let colors: Vec<&str> = palette.split(';').collect();
+        assert_eq!(colors.len(), 16);
+        assert_eq!(colors[0], "#160f20");
+        assert_eq!(colors[12], "#9333ea");
+        assert_eq!(get("/color-background"), ("string", "#160f20"));
+        assert_eq!(get("/color-use-theme"), ("bool", "false"));
+        assert!(settings
+            .iter()
+            .all(|(property, kind, _)| property.starts_with("/color-")
+                && matches!(*kind, "string" | "bool")));
+    }
+
+    #[test]
+    fn the_terminal_is_given_a_theme_only_once() {
+        let dir = temp_dir("xfce");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Already given this theme: nothing to run, so it holds even where
+        // xfconf does not exist.
+        std::fs::write(dir.join(XFCE_TERMINAL_FILE), "forest\n").unwrap();
+        assert!(sync_xfce_terminal(&dir, find("forest").unwrap()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

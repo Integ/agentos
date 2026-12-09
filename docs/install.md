@@ -33,6 +33,25 @@ diskutil unmountDisk /dev/disk4
 xz -dc agentos-debian-x86_64.img.xz | sudo dd of=/dev/rdisk4 bs=4m
 ```
 
+### 填好 API key（可选，推荐）
+
+API key 很长，在新电脑上一个字一个字地敲很麻烦。写好 U 盘后，可以先在现在这台电脑上把它填进 U 盘里的设置文件：
+
+1. 写完镜像后重新插一下 U 盘。Windows 和 macOS 会显示一个名为 **AGENTOS** 的小盘（只有 32MB；另一个 EFI 分区会被系统隐藏，不用管）。如果 Windows 提示某个盘“需要格式化”，点取消，**不要格式化**。
+2. 用记事本（macOS 上用“文本编辑”）打开里面的 `agentos-config.txt`。
+3. 在等号后面填上值，例如 Claude：
+
+   ```
+   ANTHROPIC_API_KEY=sk-ant-api03-……
+   ```
+
+   用 DeepSeek 等 OpenAI 兼容接口就填 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` 三项。也可以顺便填 Wi-Fi（`WIFI_SSID`、`WIFI_PASSWORD`）、语音和 Home Assistant。文件里有每一项的说明。
+4. 保存，安全弹出 U 盘。
+
+从 U 盘启动时，系统在进入桌面之前读取这些设置，然后把值从 U 盘上的文件里清除，密钥不会一直留在 U 盘上（文件开头会写明导入了哪些）。设置窗口照常出现，填过的项显示“已保存”，直接下一步即可。不认识的项会被忽略；OpenAI 兼容接口缺了模型名时，规划器先用离线规则规划器，等你在设置窗口里补上。导入的情况记在日志里：`journalctl -t agentos-usb-config`。
+
+想改设置时，以后都在桌面的设置窗口里改；在 U 盘的文件里重新填写，下次从 U 盘启动时也会再导入一次。装到硬盘之后不再读 U 盘上的这个文件。
+
 ### 2. 从 U 盘启动
 
 插上 U 盘开机，按启动菜单键（常见的是 F12、F11、F8 或 Esc），选择 U 盘。几秒后会自动登录并进入 AgentOS 桌面，桌面上会弹出设置窗口：
@@ -52,12 +71,12 @@ sudo agentos-install                 # 交互式选择硬盘
 sudo agentos-install /dev/nvme0n1    # 直接指定
 ```
 
-安装器会：清空目标硬盘并分区（512MB EFI 分区 + ext4 根分区）→ 把当前系统复制过去（包括刚才填好的设置和 API key）→ 写入带签名的 shim + grub 引导 → 在 UEFI 里添加「AgentOS」启动项。完成后拔掉 U 盘重启即可。
+安装器会：清空目标硬盘并分区（512MB EFI 分区 + ext4 根分区）→ 把当前系统复制过去（包括刚才填好的设置、API key 和 Wi-Fi）→ 写入带签名的 shim + grub 引导 → 在 UEFI 里添加「AgentOS」启动项。完成后拔掉 U 盘重启即可。
 
 ## 使用小贴士
 
 - 左上角的 AgentOS 图标是系统菜单：打开终端、网络和 AI 设置、安装到硬盘、重启、关机。
-- **Win+回车** 打开终端；终端和设置窗口浮在桌面上。
+- **Win+回车** 打开终端。终端是一个普通窗口：拖标题栏移动、拖边缘改大小，F11 全屏，Win+H 最小化（再按 Win+回车找回），右键菜单里有复制、粘贴，快捷键是 Ctrl+Shift+C / Ctrl+Shift+V。见 [shell.md](shell.md#终端窗口)。
 - 高风险操作（比如清空笔记、安装插件）会弹出确认窗口，默认焦点在「拒绝这一步」，Esc 也是：这一步不执行，任务换别的办法继续；要整个停下，点「停止任务」。
 - 设置保存在 `/etc/agentos/agentos.env`（可以手动编辑），任务、笔记、PIN 和审计日志在 agent 用户的 `~/.local/state/agentos`。
 - 出了问题先在终端运行 `agentos doctor`：它列出任务服务哪里不对、每件事怎么办，见 [troubleshooting.md](troubleshooting.md)。

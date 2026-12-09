@@ -2,8 +2,10 @@
 # End-to-end smoke test of an AgentOS image in QEMU (UEFI, Secure Boot on
 # when the firmware supports it):
 #
-#   1. boot the image as if it were a USB stick, with a blank second disk;
-#      the boot self-check must pass, then the VM installs AgentOS onto the
+#   1. boot the image as if it were a USB stick, with a blank second disk
+#      and a setting filled into agentos-config.txt on the stick's settings
+#      partition, as a user would on another computer; the setting must be
+#      taken and the boot self-check must pass, then the VM installs AgentOS onto the
 #      blank disk unattended (fw_cfg hook in agentos-selfcheck) and powers off
 #   2. boot from the installed disk alone; the self-check must pass again,
 #      and a screenshot of the graphical session is saved
@@ -45,6 +47,20 @@ if [[ -w /dev/kvm ]]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-accel tcg 
 # first-boot partition growing is exercised too.
 qemu-img create -q -f qcow2 -F raw -b "$(realpath "$IMAGE")" "$WORK/usb.qcow2" 12G
 qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 16G
+
+# A setting filled in "on another computer": the stick's settings partition
+# (GPT basic data) gets an agentos-config.txt, written into the overlay so
+# the image itself stays untouched.
+read -r cfg_off cfg_len < <(sfdisk --json "$IMAGE" | python3 -c '
+import json, sys
+t = json.load(sys.stdin)["partitiontable"]
+size = t.get("sectorsize", 512)
+p = [p for p in t["partitions"] if p["type"].upper() == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"][0]
+print(p["start"] * size, p["size"] * size)')
+dd if="$IMAGE" of="$WORK/cfg.img" bs=1M skip=$((cfg_off / 1048576)) count=$((cfg_len / 1048576)) status=none
+printf 'AGENTOS_MODEL=agentos-smoke\r\n' > "$WORK/agentos-config.txt"
+MTOOLS_SKIP_CHECK=1 mcopy -o -i "$WORK/cfg.img" "$WORK/agentos-config.txt" ::agentos-config.txt
+qemu-io -f qcow2 -c "write -s $WORK/cfg.img $cfg_off $cfg_len" "$WORK/usb.qcow2" >/dev/null
 
 run_vm() { # name, extra qemu args...
   local name=$1; shift
@@ -112,6 +128,9 @@ log "任务服务：$(grep -ao 'AGENTOS-TASKD: OK[^\r]*' "$WORK/serial-usb.log" 
 wait_for "$WORK/serial-usb.log" 'AGENTOS-SANDBOX: OK' 120 || fail usb "bubblewrap 沙箱里跑不起 Python"
 log "插件沙箱（bubblewrap + Python）可用"
 wait_for "$WORK/serial-usb.log" 'AGENTOS-SUDO: OK' 60 || fail usb "agent 不能免密 sudo（检查 /etc/sudoers.d 属主）"
+wait_for "$WORK/serial-usb.log" 'AGENTOS-USBCONFIG: OK (imported AGENTOS_MODEL)' 60 \
+  || fail usb "没有从 U 盘的 agentos-config.txt 导入设置"
+log "U 盘设置文件已导入"
 wait_for "$WORK/serial-usb.log" 'AGENTOS-MICLED: OK' 60 || fail usb "桌面用户不能控制 Caps Lock 指示灯（udev 规则）"
 wait_for "$WORK/serial-usb.log" 'AGENTOS-CJK: OK' 60 || fail usb "没有中文字体"
 log "中文：$(grep -ao 'AGENTOS-CJK: OK[^\r]*' "$WORK/serial-usb.log" | tail -1)"

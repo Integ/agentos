@@ -61,12 +61,31 @@ shell 是唯一的平铺窗口，铺满屏幕；终端等其他程序浮在它�
 
 ```
 default_border none
+floating_modifier Mod4 normal
+tiling_drag disable
 for_window [app_id="agentos-shell"] border none
-for_window [app_id="foot"] floating enable, resize set 960 600, move position center
+for_window [app_id="(?i)^xfce4-terminal$"] floating enable, border normal 2, move position center
 exec agentos-shell
 ```
 
-任务服务要先在运行（镜像里由 `agentos-session` 以用户单元启动）。终端程序可用 `AGENTOS_TERMINAL` 指定（默认 `foot`）；是 foot 时用主题的配色打开（`-o colors.…`），别的终端保留它自己的配色。
+任务服务要先在运行（镜像里由 `agentos-session` 以用户单元启动）。终端程序可用 `AGENTOS_TERMINAL` 指定，默认是装了的第一个：`xfce4-terminal`、`foot`。xfce4-terminal 的配色通过 xfconf 设置（主题换了才设一次，你在它的首选项里改的颜色保留到下次换主题）；foot 用主题的配色打开（`-o colors.…`）；别的终端保留它自己的配色。
+
+### 终端窗口
+
+镜像里的终端是 xfce4-terminal，一个普通的窗口：
+
+| 想做的事 | 怎么做 |
+| --- | --- |
+| 移动 | 拖标题栏；或按住 Super 在窗口任意位置拖 |
+| 改大小 | 拖窗口边缘；或按住 Super 用右键拖 |
+| 全屏 | F11（终端自己的），或 Super+F；再按一次退出 |
+| 铺满屏幕 / 还原 | Super+↑ / Super+↓ |
+| 最小化 | Super+H 把它藏起来；Super+回车或桌面上的“终端”按钮把它找回来（有藏起来的终端时先找回它，没有才开新的） |
+| 复制、粘贴 | 选中即可复制，Ctrl+Shift+C / Ctrl+Shift+V，或者右键菜单；中键粘贴选中的文字 |
+| 字号 | Ctrl+加号 / Ctrl+减号，或“视图”菜单 |
+| 新窗口、新标签页 | 右键菜单或“文件”菜单（Ctrl+Shift+N、Ctrl+Shift+T） |
+
+sway 的标题栏没有按钮，所以最小化、铺满用上面的快捷键；关闭用终端自己的菜单或输入 `exit`。这些快捷键只作用于终端窗口，桌面本身不会被移动或藏起来。设置助理和文本模式的控制台仍是 foot。
 
 快捷键和主题：
 
@@ -77,11 +96,11 @@ bindsym Mod4+Mod1+space [title="^AgentOS$"] focus; exec agentos-shell --menu
 bindsym Mod4+Return exec agentos-shell --terminal
 ```
 
-`--summon`、`--menu`、`--terminal` 不开窗口：前两个告诉正在运行的桌面，桌面没在运行时退出码为 1；`--terminal` 用主题的配色打开一个终端。
+`--summon`、`--menu`、`--terminal` 不开窗口：前两个告诉正在运行的桌面，桌面没在运行时退出码为 1；`--terminal` 找回藏起来的终端，没有就用主题的配色打开一个。
 
 ### 主题
 
-`agentos theme` 列出主题，`agentos theme 森林`（或 `forest`）切换；桌面设置和菜单里也能切换。选择存在 `~/.config/agentos/theme`，同时生成 sway 的 `~/.config/agentos/sway-theme.conf`。切换时正在运行的桌面和 sway 马上换好（sway 通过 `swaymsg`），之后打开的终端用新配色，已经开着的终端窗口不变。主题有 夜空（默认）、森林、暮色、炭火、石墨，都是深色；色板只有一份，在 `crates/cli/src/theme.rs`，桌面、终端、sway 和工作台都从这里取，不会各自走样。文件缺失或写了不认识的名字时用默认主题，不会因此启动失败。
+`agentos theme` 列出主题，`agentos theme 森林`（或 `forest`）切换；桌面设置和菜单里也能切换。选择存在 `~/.config/agentos/theme`，同时生成 sway 的 `~/.config/agentos/sway-theme.conf`。切换时正在运行的桌面、sway（通过 `swaymsg`）和 xfce4-terminal（通过 xfconf，开着的窗口也换）马上换好；foot 之后打开的窗口用新配色。主题有 夜空（默认）、森林、暮色、炭火、石墨，都是深色；色板只有一份，在 `crates/cli/src/theme.rs`，桌面、终端、sway 和工作台都从这里取，不会各自走样。文件缺失或写了不认识的名字时用默认主题，不会因此启动失败。
 
 安装镜像里已经这样配置好了：`agentos-session` 在登录时启动任务服务，`agentos-desktop` 运行 `agentos-shell`；左上角系统菜单通过 `agentos-system` 执行固定的几项操作（终端、设置、检查更新、安装、重启、关机），shell 拒绝其他任何名字。shell 连上任务服务后会写 `$XDG_RUNTIME_DIR/agentos-shell.ready`，开机自检和 QEMU 冒烟测试用它确认桌面已就绪。
 

@@ -211,9 +211,10 @@ fn system_action(v: &Value) -> Option<&'static str> {
 }
 
 fn run_system(action: &str) {
-    // The shell opens terminals itself, in the theme's colors.
+    // The shell opens terminals itself, in the theme's colors. Off the UI
+    // thread: giving a terminal a new theme runs a few small programs.
     if action == "terminal" {
-        launch_terminal();
+        std::thread::spawn(launch_terminal);
         return;
     }
     match system_helper() {
@@ -300,21 +301,114 @@ fn handle_ipc(
     }
 }
 
-/// `AGENTOS_TERMINAL` (a program name, no arguments) or `foot`, with the
-/// theme's colors when it is foot; another terminal keeps its own.
+/// The terminals the desktop opens, best first. xfce4-terminal is a window
+/// with a menu bar, a right-click menu, copy and paste and full screen
+/// (F11); foot is what older images have.
+const TERMINALS: [&str; 2] = ["xfce4-terminal", "foot"];
+
+/// `AGENTOS_TERMINAL` (a program name, no arguments), else the first of
+/// [`TERMINALS`] that is installed.
+fn terminal_program() -> String {
+    if let Some(program) = std::env::var("AGENTOS_TERMINAL")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        return program;
+    }
+    let installed = |name: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+    };
+    TERMINALS
+        .iter()
+        .find(|name| installed(name))
+        .unwrap_or(&"foot")
+        .to_string()
+}
+
+fn is_program(program: &str, name: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|file| file == name)
+}
+
+/// Bring back a terminal the user hid, or open one in the theme's colors.
+/// A hidden terminal (Super+H puts it in sway's scratchpad) comes back
+/// first, the way a taskbar button brings back a minimized window; a second
+/// one opens from the terminal's own menu (New Window).
 fn launch_terminal() {
-    let program = std::env::var("AGENTOS_TERMINAL").unwrap_or_else(|_| "foot".into());
-    if let Err(e) = terminal_command(&program, theme::current()).spawn() {
+    if restore_hidden_terminal() {
+        return;
+    }
+    let program = terminal_program();
+    let chosen = theme::current();
+    if is_program(&program, "xfce4-terminal") {
+        if let Some(dir) = theme::config_dir() {
+            theme::sync_xfce_terminal(&dir, chosen);
+        }
+    }
+    if let Err(e) = terminal_command(&program, chosen).spawn() {
         eprintln!("无法启动终端 {program}：{e}");
     }
 }
 
+/// Show the first hidden terminal again. False when there is none (or no
+/// sway to ask).
+fn restore_hidden_terminal() -> bool {
+    if std::env::var_os("SWAYSOCK").is_none() {
+        return false;
+    }
+    let Ok(out) = std::process::Command::new("swaymsg")
+        .args(["-t", "get_tree", "-r"])
+        .output()
+    else {
+        return false;
+    };
+    let Some(id) = serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|tree| hidden_terminal(&tree))
+    else {
+        return false;
+    };
+    std::process::Command::new("swaymsg")
+        .arg(format!("[con_id={id}] scratchpad show"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The container id of the first terminal window in sway's scratchpad, from
+/// `swaymsg -t get_tree`: hidden windows sit under the `__i3_scratch`
+/// workspace.
+fn hidden_terminal(tree: &Value) -> Option<u64> {
+    fn children(node: &Value) -> impl Iterator<Item = &Value> + '_ {
+        ["nodes", "floating_nodes"]
+            .into_iter()
+            .filter_map(move |key| node.get(key)?.as_array())
+            .flatten()
+    }
+    fn scratchpad(node: &Value) -> Option<&Value> {
+        if node.get("name").and_then(Value::as_str) == Some("__i3_scratch") {
+            return Some(node);
+        }
+        children(node).find_map(scratchpad)
+    }
+    fn terminal(node: &Value) -> Option<u64> {
+        let app = node.get("app_id").and_then(Value::as_str).unwrap_or("");
+        if TERMINALS.iter().any(|name| app.eq_ignore_ascii_case(name)) {
+            return node.get("id")?.as_u64();
+        }
+        children(node).find_map(terminal)
+    }
+    children(scratchpad(tree)?).find_map(terminal)
+}
+
+/// The command that opens `program`: foot gets the theme's colors on its
+/// command line, xfce4-terminal has them in xfconf (see `launch_terminal`),
+/// another terminal keeps its own.
 fn terminal_command(program: &str, theme: &theme::Theme) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    if Path::new(program)
-        .file_name()
-        .is_some_and(|name| name == "foot")
-    {
+    if is_program(program, "foot") {
         for setting in theme::foot_overrides(theme) {
             command.arg("-o").arg(setting);
         }
@@ -332,12 +426,17 @@ fn theme_event(chosen: &theme::Theme, saved: Result<(), String>) -> Value {
 }
 
 /// Choose `theme` for this user: saved for every surface, applied to sway.
-fn choose_theme(chosen: &theme::Theme) -> Value {
+fn choose_theme(chosen: &'static theme::Theme) -> Value {
     let saved = match theme::config_dir() {
         Some(dir) => theme::save(&dir, chosen).map_err(|e| e.to_string()),
         None => Err("没有 HOME".into()),
     };
     theme::apply_sway(chosen);
+    // Open terminal windows change too; off the UI thread, as it runs a few
+    // small programs.
+    if let Some(dir) = theme::config_dir() {
+        std::thread::spawn(move || theme::sync_xfce_terminal(&dir, chosen));
+    }
     theme_event(chosen, saved)
 }
 
@@ -593,6 +692,43 @@ mod tests {
         assert_eq!(event["id"], "forest");
         assert!(event["error"].as_str().unwrap().contains("只读"));
         assert!(theme_event(forest, Ok(())).get("error").is_none());
+    }
+
+    #[test]
+    fn a_hidden_terminal_is_found_in_the_scratchpad_and_nowhere_else() {
+        let tree = json!({"name": "root", "nodes": [
+            {"name": "__i3", "nodes": [
+                {"name": "__i3_scratch", "floating_nodes": [
+                    {"id": 40, "app_id": "pavucontrol"},
+                    {"id": 41, "app_id": "xfce4-terminal"}
+                ]}
+            ]},
+            {"name": "eDP-1", "nodes": [
+                {"name": "1", "nodes": [{"id": 7, "app_id": null, "name": "AgentOS"}],
+                 "floating_nodes": [{"id": 9, "app_id": "xfce4-terminal"}]}
+            ]}
+        ]});
+        assert_eq!(hidden_terminal(&tree), Some(41));
+        // A terminal on screen is not hidden: a new one opens instead.
+        let shown = json!({"name": "root", "nodes": [
+            {"name": "__i3", "nodes": [{"name": "__i3_scratch", "floating_nodes": []}]},
+            {"name": "eDP-1", "nodes": [{"name": "1", "floating_nodes": [{"id": 9, "app_id": "foot"}]}]}
+        ]});
+        assert_eq!(hidden_terminal(&shown), None);
+        assert_eq!(hidden_terminal(&json!({})), None);
+    }
+
+    #[test]
+    fn xfce4_terminal_is_opened_plainly_its_colors_come_from_xfconf() {
+        let night = theme::find("night").unwrap();
+        assert_eq!(
+            terminal_command("/usr/bin/xfce4-terminal", night)
+                .get_args()
+                .count(),
+            0
+        );
+        assert!(is_program("/usr/bin/xfce4-terminal", "xfce4-terminal"));
+        assert!(!is_program("/usr/bin/xfce4-terminal-old", "xfce4-terminal"));
     }
 
     #[test]

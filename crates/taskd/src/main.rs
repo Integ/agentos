@@ -25,7 +25,7 @@ use agentos_services::plugin::SandboxMode;
 use agentos_services::plugin_store::PluginManager;
 use agentos_services::registry::CapabilityRegistry;
 use agentos_services::schedule::{self, ScheduleStore};
-use agentos_services::{files, web};
+use agentos_services::{files, host, web};
 use agentos_taskd::builtin;
 use agentos_taskd::butler::{grant_manifest, Budget, Butler};
 use agentos_taskd::callers::CallerStore;
@@ -549,6 +549,11 @@ async fn serve() -> io::Result<()> {
     blackboard::register_all(&mut registry, board.clone());
     // Public web pages (outside content: reading one taints the task).
     web::register_all(&mut registry);
+    // The machine itself (time, services, the system log, commands): what
+    // a sandboxed plugin can never do. Only where systemd tools exist.
+    if cfg!(target_os = "linux") {
+        host::register_all(&mut registry, Arc::new(host::HostRunner));
+    }
     // One workspace directory the agent may read and write, not the home.
     let files_label = match files_workspace(&state_dir) {
         Ok(workspace) => {

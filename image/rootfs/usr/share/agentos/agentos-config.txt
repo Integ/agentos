@@ -1,0 +1,54 @@
+# AgentOS 设置文件
+#
+# 用法：把 AgentOS 镜像写进 U 盘后，在 Windows 或 macOS 上打开 U 盘里名为
+# AGENTOS 的盘，用记事本（或“文本编辑”）打开这个文件，在等号后面填上要用的值，
+# 保存，安全弹出 U 盘，再从 U 盘启动 AgentOS。
+#
+# 第一次启动时 AgentOS 会读取这里填的设置，然后把这些值从本文件里清除，
+# 密钥不会一直留在 U 盘上。没填的项不会改动任何设置。
+# 以 # 开头的行是说明。等号后面直接写值，不需要引号。
+#
+# 首次启动后桌面上仍会出现设置助理，这里填过的项已经填好，
+# 只需要设置 PIN 等其余几步；以后也都可以在设置助理里修改。
+
+
+# ==== AI 模型（二选一）====
+
+# --- 用 Claude（Anthropic）---
+# API Key 在 https://console.anthropic.com 创建，以 sk-ant- 开头。
+ANTHROPIC_API_KEY=
+# 模型，留空使用默认模型。
+AGENTOS_MODEL=
+
+# --- 或者用 OpenAI 兼容接口（OpenAI、DeepSeek、通义千问、Ollama 等）---
+# 三项都要填（本地 Ollama 可以不填 Key）。例如 DeepSeek：
+#   OPENAI_BASE_URL=https://api.deepseek.com/v1    OPENAI_MODEL=deepseek-chat
+OPENAI_BASE_URL=
+OPENAI_API_KEY=
+OPENAI_MODEL=
+
+# 用哪个规划器：claude、openai 或 rule（离线规则规划器）。
+# 一般不用填：填了 ANTHROPIC_API_KEY 就用 Claude，填了上面三项就用 OpenAI 兼容接口。
+AGENTOS_PLANNER=
+
+
+# ==== Wi-Fi（可选，插网线就不用填）====
+WIFI_SSID=
+WIFI_PASSWORD=
+
+
+# ==== 语音（可选）====
+# 云端语音识别和朗读，用 OpenAI 兼容接口。要用的话把下面两项填成 openai。
+AGENTOS_STT=
+AGENTOS_TTS=
+# 什么时候朗读回复：auto（用语音提问时）、always（总是）、off（不朗读）。
+AGENTOS_SPEAK=
+# 语音接口地址和 Key；留空沿用上面的 OPENAI_BASE_URL 和 OPENAI_API_KEY。
+AGENTOS_VOICE_BASE_URL=
+AGENTOS_VOICE_API_KEY=
+
+
+# ==== 智能家居 Home Assistant（可选）====
+# 地址例如 http://homeassistant.local:8123；令牌在 HA 的“个人资料 → 安全”里创建。
+HASS_URL=
+HASS_TOKEN=
