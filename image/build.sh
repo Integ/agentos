@@ -24,6 +24,10 @@
 #   COMPRESS      1 to also write <image>.xz            (default: 0)
 #   AGENTOS_RELEASE  release tag recorded in the image  (default: git describe)
 #
+# Partitions: 1 the EFI system partition, 3 a small FAT partition "AGENTOS"
+# with agentos-config.txt (settings filled in on another computer), 2 the
+# ext4 root, last on the disk so it can grow.
+#
 # Host requirements: debootstrap, sfdisk (fdisk), mkfs.vfat (dosfstools),
 # mtools, mkfs.ext4 (e2fsprogs >= 1.47), cargo and libwebkit2gtk-4.1-dev
 # (unless all binaries are given).
@@ -40,6 +44,7 @@ OUT="${OUT:-$REPO/out}"
 EXTRA_MB="${EXTRA_MB:-1024}"
 COMPRESS="${COMPRESS:-0}"
 ESP_MB=256
+CFG_MB=32
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
@@ -77,13 +82,18 @@ PACKAGES=(
   systemd-sysv udev dbus kmod sudo locales tzdata ca-certificates
   initramfs-tools zstd e2fsprogs dosfstools fdisk efibootmgr rsync whiptail
   network-manager systemd-resolved wpasupplicant iproute2 iputils-ping curl less nano
+  # Network time: only a Recommends of systemd, and without it
+  # `timedatectl set-ntp` (the butler's system.set_time) cannot work.
+  systemd-timesyncd
   # Runtime for agent plugins: bubblewrap sandbox, Python plugins.
   bubblewrap python3
-  # Graphical session: sway + the agentos-shell desktop (WebKitGTK), foot
-  # terminal, CJK and Latin fonts, pinyin IME. fcitx5-frontend-gtk3 is only
-  # a Recommends of fcitx5, but without it GTK/WebKit apps get preedit text
-  # and no candidate window.
-  sway foot fonts-noto-cjk fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3
+  # Graphical session: sway + the agentos-shell desktop (WebKitGTK), CJK and
+  # Latin fonts, pinyin IME. The user's terminal is xfce4-terminal (a window
+  # with a menu bar, a right-click menu, copy and paste); foot stays for the
+  # setup wizard and the full-screen text console. fcitx5-frontend-gtk3 is
+  # only a Recommends of fcitx5, but without it GTK/WebKit apps get preedit
+  # text and no candidate window.
+  sway foot xfce4-terminal fonts-noto-cjk fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3
   libwebkit2gtk-4.1-0 fonts-inter
   libgl1-mesa-dri libpam-systemd dbus-user-session
   # Voice: PipeWire session audio; agentos-taskd records with arecord and plays
@@ -267,7 +277,8 @@ stray=$(in_root find / -xdev \( -nouser -o -nogroup \) -print -quit)
 in_root visudo -c -q || die "sudoers 配置无效"
 in_root runuser -u agent -- sudo -n true || die "agent 不能免密 sudo"
 
-in_root systemctl enable NetworkManager.service agentos-growroot.service agentos-selfcheck.service
+in_root systemctl enable NetworkManager.service agentos-growroot.service agentos-selfcheck.service \
+  agentos-usb-config.service
 in_root systemctl set-default multi-user.target
 
 # --- 5. disk image -----------------------------------------------------------
@@ -299,17 +310,33 @@ rm -f "$WORK/esp.img"
 mkfs.vfat -F 32 -n AGENTOS -i "$ESP_SERIAL" -C "$WORK/esp.img" $(( ESP_MB * 1024 )) >/dev/null
 MTOOLS_SKIP_CHECK=1 mcopy -s -i "$WORK/esp.img" "$EFI_SRC/EFI" ::
 
-total_mb=$(( 1 + ESP_MB + root_mb + 1 ))
+# The settings partition: plain FAT, which Windows and macOS show once the
+# image is written (they hide the ESP), holding agentos-config.txt for
+# agentos-usb-config. CRLF line ends, so every Notepad shows its lines.
+rm -f "$WORK/cfg.img"
+mkfs.vfat -n AGENTOS -C "$WORK/cfg.img" $(( CFG_MB * 1024 )) >/dev/null
+awk '{ printf "%s\r\n", $0 }' "$ROOT/usr/share/agentos/agentos-config.txt" > "$WORK/agentos-config.txt"
+MTOOLS_SKIP_CHECK=1 mcopy -i "$WORK/cfg.img" "$WORK/agentos-config.txt" ::agentos-config.txt
+
+# Layout on disk: ESP, settings, root. The root partition stays number 2 and
+# last, so agentos-growroot grows it into the rest of the stick; the
+# settings partition is number 3 between them (GPT allows entries out of
+# disk order).
+CFG_START=$(( 1 + ESP_MB ))
+ROOT_START=$(( CFG_START + CFG_MB ))
+total_mb=$(( ROOT_START + root_mb + 1 ))
 rm -f "$IMAGE"
 truncate -s "${total_mb}M" "$IMAGE"
 sfdisk -q "$IMAGE" <<EOF
 label: gpt
 start=1MiB, size=${ESP_MB}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="AgentOS ESP"
-start=$(( 1 + ESP_MB ))MiB, size=${root_mb}MiB, type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="agentos-root"
+start=${ROOT_START}MiB, size=${root_mb}MiB, type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="agentos-root"
+start=${CFG_START}MiB, size=${CFG_MB}MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="AGENTOS"
 EOF
 dd if="$WORK/esp.img" of="$IMAGE" bs=1M seek=1 conv=notrunc,sparse status=none
-dd if="$WORK/root.img" of="$IMAGE" bs=1M seek=$(( 1 + ESP_MB )) conv=notrunc,sparse status=none
-rm -f "$WORK/esp.img" "$WORK/root.img"
+dd if="$WORK/cfg.img" of="$IMAGE" bs=1M seek="$CFG_START" conv=notrunc,sparse status=none
+dd if="$WORK/root.img" of="$IMAGE" bs=1M seek="$ROOT_START" conv=notrunc,sparse status=none
+rm -f "$WORK/esp.img" "$WORK/cfg.img" "$WORK/agentos-config.txt" "$WORK/root.img"
 
 (cd "$OUT" && sha256sum "$(basename "$IMAGE")" > "$(basename "$IMAGE").sha256")
 if [[ $COMPRESS == 1 ]]; then

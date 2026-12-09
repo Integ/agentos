@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AgentOS defaults for xfce4-terminal, the desktop's terminal. Settings the
+  user changes in its preferences are kept in their own xfconf and win.
+  Colors are not here: they come from the AgentOS theme (agentos theme),
+  set through xfconf when the theme changes (crates/cli/src/theme.rs).
+-->
+<channel name="xfce4-terminal" version="1.0">
+  <property name="font-use-system" type="bool" value="false"/>
+  <property name="font-name" type="string" value="Noto Sans Mono CJK SC 12"/>
+  <property name="misc-default-geometry" type="string" value="100x30"/>
+  <property name="misc-menubar-default" type="bool" value="true"/>
+  <property name="misc-toolbar-default" type="bool" value="false"/>
+  <property name="misc-cursor-shape" type="string" value="TERMINAL_CURSOR_SHAPE_IBEAM"/>
+  <property name="misc-cursor-blinks" type="bool" value="true"/>
+  <property name="scrolling-lines" type="uint" value="10000"/>
+  <property name="background-mode" type="string" value="TERMINAL_BACKGROUND_TRANSPARENT"/>
+  <property name="background-darkness" type="double" value="0.9"/>
+</channel>

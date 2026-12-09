@@ -1,0 +1,289 @@
+#!/bin/bash
+# Settings written on another computer: after the image is written to a USB
+# stick, Windows and macOS show its small FAT partition "AGENTOS" (the EFI
+# partition stays hidden). The user fills in agentos-config.txt there with
+# Notepad, so a long API key is pasted, not typed on the new machine.
+#
+# At boot from the stick, before the desktop starts, this takes the settings
+# it knows (KEYS) into /etc/agentos/agentos.env, quoted the way agentos-setup
+# writes them; other lines there are kept. WIFI_SSID / WIFI_PASSWORD become a
+# saved NetworkManager connection. Then every value it took is cleared from
+# the file on the stick, so keys do not travel with the stick and a later
+# change made in the setup assistant is not overwritten at the next boot.
+# The setup assistant still opens on first boot (for Wi-Fi, PIN, voice), with
+# what was imported already filled in.
+#
+#   agentos-usb-config          find the partition on the boot disk and import
+#   agentos-usb-config FILE     import FILE (tests); FILE is rewritten too
+#
+# What happened goes to the journal (journalctl -t agentos-usb-config) and to
+# $STATUS_FILE for the boot self-check.
+set -u
+export LC_ALL=C
+
+ENV_FILE=${AGENTOS_ENV_FILE:-/etc/agentos/agentos.env}
+ENV_GROUP=${AGENTOS_ENV_GROUP:-agent}
+NM_DIR=${AGENTOS_NM_DIR:-/etc/NetworkManager/system-connections}
+STATUS_FILE=${AGENTOS_USB_CONFIG_STATUS:-/run/agentos-usb-config.status}
+SEEN_FILE=${AGENTOS_USB_CONFIG_SEEN:-/var/lib/agentos/usb-config.sha256}
+NAME=agentos-config.txt
+# GPT "Microsoft basic data": the type Windows and macOS mount.
+CFG_TYPE=ebd0a0a2-b9e5-4433-87c0-68b6b72699c7
+
+# The settings agentos-setup manages, plus the planner it implies.
+KEYS=(AGENTOS_PLANNER ANTHROPIC_API_KEY AGENTOS_MODEL OPENAI_BASE_URL OPENAI_API_KEY
+  OPENAI_MODEL AGENTOS_STT AGENTOS_TTS AGENTOS_SPEAK AGENTOS_VOICE_BASE_URL
+  AGENTOS_VOICE_API_KEY HASS_URL HASS_TOKEN)
+WIFI_KEYS=(WIFI_SSID WIFI_PASSWORD)
+
+say() {
+  printf '%s\n' "$*" >&2
+  command -v systemd-cat >/dev/null && printf '%s\n' "$*" | systemd-cat -t agentos-usb-config 2>/dev/null
+  return 0
+}
+status() { printf '%s\n' "$*" > "$STATUS_FILE" 2>/dev/null || true; }
+known() { # known NAME
+  local k
+  for k in "${KEYS[@]}" "${WIFI_KEYS[@]}"; do [ "$k" = "$1" ] && return 0; done
+  return 1
+}
+trim() { # trim TEXT: without surrounding blanks
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+saved() { # saved NAME: its value in the current env file
+  [ -r "$ENV_FILE" ] || return 0
+  ( set +u; . "$ENV_FILE" >/dev/null 2>&1; printf '%s' "${!1:-}" )
+}
+
+# The file as UTF-8 text: Notepad may save UTF-16 ("Unicode"), and every
+# editor may add a byte order mark or CR line ends; those are dealt with in
+# parse().
+as_utf8() { # as_utf8 FILE
+  local head
+  head=$(head -c 2 "$1" | od -An -tx1 | tr -d ' \n')
+  case "$head" in
+    fffe|feff) iconv -f UTF-16 -t UTF-8 "$1" ;;
+    *) cat "$1" ;;
+  esac
+}
+
+# Values taken from the file live in V_<KEY>; plain variables rather than an
+# associative array keep this testable with any bash.
+get() { local n="V_$1"; printf '%s' "${!n:-}"; }
+put() { printf -v "V_$1" '%s' "$2"; }
+drop() { unset "V_$1"; }
+taken() { # the names with a value, in KEYS order
+  local k
+  for k in "${KEYS[@]}" "${WIFI_KEYS[@]}"; do [ -n "$(get "$k")" ] && printf '%s\n' "$k"; done
+  return 0
+}
+
+parse() { # parse FILE → V_<KEY> for known keys that have a value
+  local line k v first=1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    if [ "$first" = 1 ]; then
+      line=${line#$'\xef\xbb\xbf'}
+      first=0
+    fi
+    line=$(trim "$line")
+    [[ $line == \#* || $line != *=* ]] && continue
+    k=$(trim "${line%%=*}")
+    v=$(trim "${line#*=}")
+    # One pair of quotes around the value is the user's, not the key's.
+    if [[ ${#v} -ge 2 && ( ($v == \"*\") || ($v == \'*\') ) ]]; then
+      v=${v:1:${#v}-2}
+    fi
+    [ -n "$v" ] || continue
+    if ! known "$k"; then
+      say "忽略不认识的设置：$k"
+      continue
+    fi
+    put "$k" "$v"
+  done < <(as_utf8 "$1")
+}
+
+# Which planner the keys mean, when the file does not say. An OpenAI-style
+# service also needs a model name; without one the planner is left unset and
+# the task service falls back to the offline planner rather than failing to
+# start, and the setup assistant asks for the rest.
+choose_planner() {
+  local planner
+  planner=$(get AGENTOS_PLANNER)
+  case "$planner" in
+    ""|claude|openai|rule) ;;
+    *) say "AGENTOS_PLANNER=$planner 无效（可选 claude、openai、rule），已忽略"; planner="" ;;
+  esac
+  if [ -z "$planner" ]; then
+    if [ -n "$(get ANTHROPIC_API_KEY)" ]; then
+      planner=claude
+    elif [ -n "$(get OPENAI_API_KEY)$(get OPENAI_BASE_URL)" ]; then
+      planner=openai
+    fi
+  fi
+  if [ "$planner" = openai ] && [ -z "$(get OPENAI_MODEL)$(saved OPENAI_MODEL)" ]; then
+    say "使用 OpenAI 兼容接口还需要 OPENAI_MODEL（模型名），请在设置助理里补上"
+    planner=""
+  fi
+  if [ -n "$planner" ]; then put AGENTOS_PLANNER "$planner"; else drop AGENTOS_PLANNER; fi
+}
+
+write_env() {
+  local tmp k keys=()
+  for k in "${KEYS[@]}"; do [ -n "$(get "$k")" ] && keys+=("$k"); done
+  [ "${#keys[@]}" -gt 0 ] || return 0
+  tmp=$(mktemp) || return 1
+  {
+    echo "# 由 AgentOS 设置生成；可以手动编辑（不认识的行会保留）。"
+    # Keep everything else that is there, the values replaced here aside.
+    if [ -r "$ENV_FILE" ]; then
+      grep -vE "^($(IFS='|'; echo "${keys[*]}"))=" "$ENV_FILE" | grep -v '^# 由 ' || true
+    fi
+    for k in "${keys[@]}"; do printf '%s=%q\n' "$k" "$(get "$k")"; done
+  } > "$tmp"
+  mkdir -p "$(dirname "$ENV_FILE")"
+  # Readable by the desktop user's task service, by no one else.
+  if install -m 0640 "$tmp" "$ENV_FILE"; then
+    chgrp "$ENV_GROUP" "$ENV_FILE" 2>/dev/null || say "无法把 $ENV_FILE 交给 $ENV_GROUP 组"
+    rm -f "$tmp"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+# A GKeyFile value: a backslash is escaped, as are blanks at the ends.
+keyfile_value() {
+  local v=${1//\\/\\\\}
+  [[ $v == " "* ]] && v="\\s${v:1}"
+  printf '%s' "$v"
+}
+
+write_wifi() {
+  local ssid password file uuid
+  ssid=$(get WIFI_SSID)
+  password=$(get WIFI_PASSWORD)
+  [ -n "$ssid" ] || return 0
+  # A semicolon would make the name a byte list to NetworkManager; such a
+  # network is joined in the setup assistant instead.
+  if [[ $ssid == *";"* || $ssid =~ [[:cntrl:]] || ${#ssid} -gt 32 ]]; then
+    say "Wi-Fi 名称 $ssid 不能从设置文件导入，请在设置助理里连接"
+    return 1
+  fi
+  if [ -n "$password" ] && { [ "${#password}" -lt 8 ] || [ "${#password}" -gt 64 ]; }; then
+    say "Wi-Fi 密码应为 8 到 63 个字符（或 64 位十六进制），没有导入 $ssid"
+    return 1
+  fi
+  uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null) || return 1
+  file=$NM_DIR/agentos-wifi.nmconnection
+  mkdir -p "$NM_DIR"
+  (
+    umask 077
+    {
+      printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n' "$(keyfile_value "$ssid")" "$uuid"
+      printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$(keyfile_value "$ssid")"
+      if [ -n "$password" ]; then
+        printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$(keyfile_value "$password")"
+      fi
+      printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+    } > "$file.tmp" && mv -f "$file.tmp" "$file"
+  ) || return 1
+  # NetworkManager only reads files that are root's and private.
+  chmod 0600 "$file"
+  command -v nmcli >/dev/null && nmcli connection reload >/dev/null 2>&1
+  return 0
+}
+
+# Clear every value that was taken, keep the rest of the file (and its line
+# ends) as the template, and say at the top what happened.
+clear_file() { # clear_file FILE
+  local file=$1 tmp line k crlf="" names
+  tmp="$file.new"
+  names=$(taken | tr '\n' ' ')
+  grep -q $'\r$' "$file" 2>/dev/null && crlf=$'\r'
+  {
+    printf '# %s 已导入到系统：%s（值已从这里清除）。%s\n' "$(date '+%Y-%m-%d %H:%M')" "${names% }" "$crlf"
+    printf '# 以后改设置请用桌面上的设置助理；在这里重新填写，下次从 U 盘启动时也会再导入。%s\n' "$crlf"
+    while IFS= read -r line || [ -n "$line" ]; do
+      k=$(trim "${line%%=*}")
+      k=${k#$'\xef\xbb\xbf'}
+      if [[ $line == *=* && $line != \#* ]] && [ -n "$(get "$k")" ]; then
+        printf '%s=%s\n' "$k" "$crlf"
+      elif [[ $line == "# "*"已导入到系统："* || $line == "# 以后改设置请用桌面上的设置助理"* ]]; then
+        continue
+      else
+        printf '%s\n' "$line"
+      fi
+    done < <(as_utf8 "$file")
+  } > "$tmp" && mv -f "$tmp" "$file"
+}
+
+import() { # import FILE
+  local file=$1 sum k
+  [ -f "$file" ] || { status "none"; return 0; }
+  sum=$(sha256sum "$file" | cut -d' ' -f1)
+  # Already taken (the stick could not be written to last time).
+  if [ -r "$SEEN_FILE" ] && [ "$(cat "$SEEN_FILE")" = "$sum" ]; then
+    status "unchanged"
+    return 0
+  fi
+  parse "$file"
+  if [ -z "$(taken)" ]; then
+    status "empty"
+    return 0
+  fi
+  choose_planner
+  local ok=1
+  write_env || { say "无法写入 $ENV_FILE"; ok=0; }
+  if [ -n "$(get WIFI_SSID)" ]; then
+    write_wifi || { drop WIFI_SSID; drop WIFI_PASSWORD; }
+  fi
+  [ "$ok" = 1 ] || { status "failed"; return 1; }
+  if clear_file "$file"; then
+    sync
+  else
+    say "设置已导入，但无法清除 U 盘上 $NAME 里的值（U 盘只读？）"
+  fi
+  mkdir -p "$(dirname "$SEEN_FILE")" && sha256sum "$file" | cut -d' ' -f1 > "$SEEN_FILE"
+  local names
+  names=$(taken | tr '\n' ' ')
+  say "已从 U 盘导入设置：${names% }"
+  status "imported ${names% }"
+  return 0
+}
+
+# The settings partition on the disk the system was booted from.
+find_partition() {
+  local src disk
+  src=$(findmnt -no SOURCE /) || return 1
+  disk=$(lsblk -no PKNAME "$src" | head -n1)
+  [ -n "$disk" ] || return 1
+  lsblk -lnpo NAME,PARTTYPE "/dev/$disk" |
+    awk -v t="$CFG_TYPE" 'tolower($2) == t { print $1; exit }'
+}
+
+if [ $# -ge 1 ]; then
+  import "$1"
+  exit
+fi
+
+[ "$EUID" -eq 0 ] || { echo "需要 root 权限" >&2; exit 1; }
+part=$(find_partition)
+if [ -z "$part" ]; then
+  status "none"
+  exit 0
+fi
+mnt=$(mktemp -d /run/agentos-usb-config.XXXXXX) || exit 1
+trap 'umount "$mnt" 2>/dev/null; rmdir "$mnt" 2>/dev/null' EXIT
+if ! mount -t vfat -o rw,nosuid,nodev,noexec,utf8 "$part" "$mnt" 2>/dev/null; then
+  say "无法挂载设置分区 $part"
+  status "failed"
+  exit 0
+fi
+# The name as Windows or macOS may have left it: any case.
+file=$(find "$mnt" -maxdepth 1 -type f -iname "$NAME" | head -n1)
+import "${file:-$mnt/$NAME}"
+exit 0

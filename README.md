@@ -35,7 +35,7 @@ AgentOS 构建在 Linux 内核之上，在用户态自建完整的 Agent OS 层�
 - **图形设置助理**：首次进入桌面时出现 Liquid Glass 风格的设置助理，一页一件事：Wi‑Fi、模型接口（带 DeepSeek/通义千问/Ollama 预设）、语音、Home Assistant（可当场测试连接）、PIN、安装到硬盘。系统菜单「网络和 AI 设置…」可随时重新打开。见 [docs/shell.md](docs/shell.md#设置助理)。
 - **语音输入与朗读**：按住麦克风按钮或 **Caps Lock** 说话，松开发送，Caps Lock 指示灯就是录音灯；回复可以读出来。只在按住时录音，没有唤醒词。见 [docs/voice.md](docs/voice.md)。
 - **智能家居**：接入 Home Assistant，开灯、调空调是 L1，场景脚本是 L2，开锁、撤防、开车库门是 L3。见 [docs/smart-home.md](docs/smart-home.md)。
-- **网页、文件、定时任务**：`web.fetch` 读公开网页（不能访问本机和局域网），`files.*` 只能读写一个工作区目录（默认 `~/AgentOS`，替换前自动备份），`schedule.*` 让一句话在指定时间或每天、每周自动执行；都经过策略和审计。见 [docs/capabilities.md](docs/capabilities.md)。
+- **网页、文件、定时任务、系统管理**：`web.fetch` 读公开网页（不能访问本机和局域网），`files.*` 只能读写一个工作区目录（默认 `~/AgentOS`，替换前自动备份），`schedule.*` 让一句话在指定时间或每天、每周自动执行；`system.*` 直接管理这台电脑（时区、网络时间同步、systemd 服务、系统日志，其他命令每次要 PIN）；都经过策略和审计。见 [docs/capabilities.md](docs/capabilities.md)。
 - **微信**：`agentos wechat login` 扫码绑定微信官方的 ClawBot，`agentos wechat` 之后在微信里和 AgentOS 说话；只听绑定的那个人，微信里不能批准。见 [docs/wechat.md](docs/wechat.md)。
 - **MCP 工具**：`mcp.json` 里配置的 MCP server，工具自动成为管家的能力；server 在 bubblewrap 沙箱里运行。见 [docs/mcp.md](docs/mcp.md)。
 - **自我进化**：让 AgentOS 给自己写新能力，以沙箱插件形式安装，可回滚。见 [docs/self-evolution.md](docs/self-evolution.md)。

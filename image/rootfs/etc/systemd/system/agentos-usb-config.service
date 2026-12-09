@@ -1,0 +1,17 @@
+[Unit]
+Description=AgentOS: take settings from agentos-config.txt on the USB stick
+Documentation=file:///usr/share/agentos/agentos-config.txt
+# Only on the stick: an installed system has no settings partition.
+ConditionPathExists=!/etc/agentos/installed
+After=local-fs.target
+# Before Wi-Fi is brought up and before the desktop user logs in (the task
+# service reads the settings when it starts).
+Before=NetworkManager.service getty@tty1.service agentos-selfcheck.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/agentos-usb-config
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

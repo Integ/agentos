@@ -68,6 +68,19 @@ else
   runuser -u agent -- sudo -n true 2>&1 | head -3
 fi
 
+# Settings from the stick: what agentos-usb-config did at this boot (an
+# installed system has no settings partition and skips it).
+if [ -e /etc/agentos/installed ]; then
+  console "AGENTOS-USBCONFIG: NONE (installed)"
+else
+  usb=$(cat /run/agentos-usb-config.status 2>/dev/null)
+  case "$usb" in
+    ""|failed) console "AGENTOS-USBCONFIG: FAIL (${usb:-did not run})"
+      journalctl -q -b --no-pager -n 20 -t agentos-usb-config -u agentos-usb-config.service 2>/dev/null | console_text ;;
+    *) console "AGENTOS-USBCONFIG: OK ($usb)" ;;
+  esac
+fi
+
 # Recording light: the desktop user can switch the Caps Lock LED (udev rule).
 led=$(ls -d /sys/class/leds/*::capslock 2>/dev/null | head -1)
 if [ -z "$led" ]; then

@@ -152,6 +152,22 @@ impl Planner for RulePlanner {
         {
             return step("system.status", json!({}));
         }
+        // The machine's own settings. A sentence asking for a change is left
+        // alone: answering "改时区" with the current zone would claim a
+        // success that did not happen.
+        let changes = mentions(&[
+            "改", "设", "开启", "关闭", "打开", "启用", "停用", "启动", "停止", "重启",
+        ]);
+        if offered("system.time") && !changes && mentions(&["时区", "时间同步", "ntp", "timezone"])
+        {
+            return step("system.time", json!({}));
+        }
+        if offered("system.services")
+            && !changes
+            && mentions(&["后台服务", "运行的服务", "系统服务", "systemd"])
+        {
+            return step("system.services", json!({}));
+        }
         if offered("evolve.list") && mentions(&["插件", "plugins", "新能力"]) {
             return step("evolve.list", json!({}));
         }
@@ -222,6 +238,8 @@ mod tests {
         "evolve.rollback",
         "evolve.disable",
         "evolve.list",
+        "system.time",
+        "system.services",
         "improve.report",
         "improve.learned",
         "improve.rollback",
@@ -374,6 +392,9 @@ mod tests {
             ("你学到了什么", "improve.learned"),
             ("撤回 lesson-3", "improve.rollback"),
             ("家里的设备有哪些", "home.list"),
+            ("现在的时区是什么", "system.time"),
+            ("网络时间同步开了吗", "system.time"),
+            ("查询 systemd 正在运行的后台服务", "system.services"),
             ("@notes 记一下 买牛奶", "agent.notes"),
         ] {
             assert_eq!(
@@ -436,6 +457,20 @@ mod tests {
             first_with("恢复笔记", &without_restore).await.as_deref(),
             Some("evolve.rollback")
         );
+    }
+
+    #[tokio::test]
+    async fn asking_to_change_a_setting_is_never_answered_with_a_reading() {
+        // Guards "outcomes are honest": without a model the change cannot be
+        // made, and showing the current setting instead would look done.
+        for text in [
+            "把时区改成上海",
+            "开启网络时间同步",
+            "重启 systemd 服务 nginx",
+        ] {
+            let plan = RulePlanner.plan(&intent(text), &specs(EVERYTHING)).await;
+            assert!(plan.steps.is_empty() && plan.unhandled, "{text}");
+        }
     }
 
     #[tokio::test]
